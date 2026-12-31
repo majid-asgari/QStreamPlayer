@@ -8,10 +8,10 @@
 #include <memory>
 #include <utility>
 
-#include "StreamStatus.h"
-#include "VideoDecoder.h"
-#include "VideoProvider.h"
-#include "QImageVideoFrame.h"
+#include "player/StreamStatus.h"
+#include "decoder/VideoDecoder.h"
+#include "player/QImageVideoFrame.h"
+#include "player/VideoProvider.h"
 
 namespace {
     StreamStatus* applicationStatus = nullptr;

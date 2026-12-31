@@ -21,12 +21,12 @@ qt_standard_project_setup()
 
 qt_add_executable(QtFFmpegPlayer
     main.cpp
-    VideoProvider.h
-    QImageVideoFrame.h
-    StreamStatus.h
-    VideoFrame.h
-    VideoDecoder.h
-    VideoDecoder.cpp
+    player/VideoProvider.h
+    player/QImageVideoFrame.h
+    player/StreamStatus.h
+    decoder/VideoFrame.h
+    decoder/VideoDecoder.h
+    decoder/VideoDecoder.cpp
 )
 
 qt_add_qml_module(QtFFmpegPlayer

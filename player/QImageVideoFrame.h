@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <limits>
 
-#include "VideoFrame.h"
+#include "decoder/VideoFrame.h"
 
 class QImageVideoFrame final : public VideoFrame {
   public:
