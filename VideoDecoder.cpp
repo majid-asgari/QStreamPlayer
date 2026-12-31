@@ -211,7 +211,8 @@ namespace {
     }
 
     Generator<VideoFrame> decodeFrames(const std::string& streamUrl, std::atomic<bool>& running,
-                                       const VideoDecoder::StatusCallback& statusCallback) {
+                                       const VideoDecoder::StatusCallback& statusCallback,
+                                       bool& hardwareEnabled) {
         DecoderResources resources;
 
         const int networkError = avformat_network_init();
@@ -273,10 +274,16 @@ namespace {
         }
 
         HardwareDecoder hardwareDecoder;
-        const bool hardwareConfigured = configureHardwareDecoder(resources.codecContext, codec, hardwareDecoder);
+        const bool hardwareConfigured =
+            hardwareEnabled && configureHardwareDecoder(resources.codecContext, codec, hardwareDecoder);
         int decoderOpenError = avcodec_open2(resources.codecContext, codec, nullptr);
 
         if (decoderOpenError < 0 && hardwareConfigured) {
+            hardwareEnabled = false;
+            reportStatus(statusCallback, running,
+                         "Hardware decoder (" + std::string(hardwareDecoder.name) +
+                             ") failed to open: " + ffmpegError(decoderOpenError) +
+                             "; switching to CPU decoder");
             avcodec_free_context(&resources.codecContext);
             resources.codecContext = avcodec_alloc_context3(codec);
             if (resources.codecContext) {
@@ -292,6 +299,10 @@ namespace {
                          "Failed to open video decoder: " + ffmpegError(decoderOpenError) + " (retrying...)");
             co_return;
         }
+
+        if (hardwareDecoder.active)
+            reportStatus(statusCallback, running,
+                         "Using " + std::string(hardwareDecoder.name) + " hardware decoder");
 
         resources.packet = av_packet_alloc();
         resources.frame = av_frame_alloc();
@@ -316,9 +327,10 @@ namespace {
             if (resources.packet->stream_index == videoStream) {
                 const int sendError = avcodec_send_packet(resources.codecContext, resources.packet);
                 if (sendError < 0) {
-                    if (sendError != AVERROR(EAGAIN) && sendError != AVERROR_EOF)
+                    if (sendError != AVERROR(EAGAIN) && sendError != AVERROR_EOF) {
                         reportStatus(statusCallback, running,
                                      "Video packet decode error: " + ffmpegError(sendError) + " (retrying...)");
+                    }
                 } else {
                     while (running) {
                         const int receiveError = avcodec_receive_frame(resources.codecContext, resources.frame);
@@ -333,8 +345,13 @@ namespace {
                         AVFrame* decodedFrame = transferHardwareFrame(resources, hardwareDecoder);
                         if (!decodedFrame) {
                             av_frame_unref(resources.frame);
-                            reportStatus(statusCallback, running,
-                                         "Failed to transfer hardware-decoded frame to CPU");
+                            if (hardwareDecoder.active) {
+                                hardwareEnabled = false;
+                                reportStatus(statusCallback, running,
+                                             "Hardware frame transfer failed; switching to CPU decoder");
+                                co_return;
+                            }
+                            reportStatus(statusCallback, running, "Failed to transfer decoded frame to CPU");
                             break;
                         }
 
@@ -423,8 +440,9 @@ void VideoDecoder::wait() {
 }
 
 void VideoDecoder::run() {
+    bool hardwareEnabled = true;
     while (running) {
-        auto frames = decodeFrames(streamUrl, running, statusCallback);
+        auto frames = decodeFrames(streamUrl, running, statusCallback, hardwareEnabled);
         while (running) {
             VideoFrame* frame = frames.next();
             if (!frame)
