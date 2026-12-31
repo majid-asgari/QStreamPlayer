@@ -2,8 +2,10 @@
 #define VIDEODECODER_H
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -34,6 +36,8 @@ private:
   std::string streamUrl;
   FrameCallback frameCallback;
   std::atomic<bool> running{false};
+  std::condition_variable retryCondition;
+  std::mutex retryMutex;
   std::thread decoderThread;
 };
 

@@ -1,6 +1,7 @@
 
 #include "VideoDecoder.h"
 
+#include <chrono>
 #include <coroutine>
 #include <exception>
 #include <optional>
@@ -92,11 +93,20 @@ struct DecoderResources {
 };
 
 Generator<VideoFrame> decodeFrames(const std::string &streamUrl,
-                                   const std::atomic<bool> &running) {
+                                   std::atomic<bool> &running) {
   DecoderResources resources;
 
   avformat_network_init();
   resources.networkInitialized = true;
+
+  resources.formatContext = avformat_alloc_context();
+  if (!resources.formatContext)
+    co_return;
+
+  resources.formatContext->interrupt_callback.callback = [](void *opaque) -> int {
+    return static_cast<const std::atomic<bool> *>(opaque)->load() ? 0 : 1;
+  };
+  resources.formatContext->interrupt_callback.opaque = &running;
 
   if (avformat_open_input(&resources.formatContext, streamUrl.c_str(), nullptr,
                           nullptr) < 0)
@@ -179,11 +189,17 @@ VideoDecoder::~VideoDecoder() {
   wait();
 }
 
-void VideoDecoder::stop() { running = false; }
+void VideoDecoder::stop() {
+  running = false;
+  retryCondition.notify_all();
+}
 
 void VideoDecoder::start() {
-  if (decoderThread.joinable())
-    return;
+  if (decoderThread.joinable()) {
+    if (running)
+      return;
+    decoderThread.join();
+  }
 
   running = true;
   decoderThread = std::thread(&VideoDecoder::run, this);
@@ -195,13 +211,21 @@ void VideoDecoder::wait() {
 }
 
 void VideoDecoder::run() {
-  auto frames = decodeFrames(streamUrl, running);
   while (running) {
-    VideoFrame *frame = frames.next();
-    if (!frame)
-      break;
+    auto frames = decodeFrames(streamUrl, running);
+    while (running) {
+      VideoFrame *frame = frames.next();
+      if (!frame)
+        break;
 
-    if (frameCallback)
-      frameCallback(std::move(*frame));
+      if (frameCallback)
+        frameCallback(std::move(*frame));
+    }
+
+    if (running) {
+      std::unique_lock lock(retryMutex);
+      retryCondition.wait_for(lock, std::chrono::seconds(1),
+                              [this] { return !running.load(); });
+    }
   }
 }
