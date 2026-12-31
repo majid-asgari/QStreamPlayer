@@ -16,6 +16,20 @@ extern "C" {
 
 namespace {
 
+void reportStatus(const VideoDecoder::StatusCallback &statusCallback,
+                  const std::atomic<bool> &running,
+                  const std::string &message) {
+  if (statusCallback && running.load())
+    statusCallback(message);
+}
+
+std::string ffmpegError(int error) {
+  char errorBuffer[AV_ERROR_MAX_STRING_SIZE] = {};
+  if (av_strerror(error, errorBuffer, sizeof(errorBuffer)) == 0)
+    return errorBuffer;
+  return "FFmpeg error " + std::to_string(error);
+}
+
 template <typename T> class Generator {
 public:
   struct promise_type;
@@ -98,12 +112,20 @@ Generator<VideoFrame> decodeFrames(
     const VideoDecoder::StatusCallback &statusCallback) {
   DecoderResources resources;
 
-  avformat_network_init();
+  const int networkError = avformat_network_init();
+  if (networkError < 0) {
+    reportStatus(statusCallback, running,
+                 "Network initialization failed: " + ffmpegError(networkError));
+    co_return;
+  }
   resources.networkInitialized = true;
 
   resources.formatContext = avformat_alloc_context();
-  if (!resources.formatContext)
+  if (!resources.formatContext) {
+    reportStatus(statusCallback, running,
+                 "Failed to allocate FFmpeg format context");
     co_return;
+  }
 
   resources.formatContext->interrupt_callback.callback =
       [](void *opaque) -> int {
@@ -114,85 +136,162 @@ Generator<VideoFrame> decodeFrames(
   const int openError = avformat_open_input(
       &resources.formatContext, streamUrl.c_str(), nullptr, nullptr);
   if (openError < 0) {
-    if (statusCallback && running.load()) {
-      char errorBuffer[AV_ERROR_MAX_STRING_SIZE] = {};
-      std::string message = "Stream unavailable: ";
-      if (av_strerror(openError, errorBuffer, sizeof(errorBuffer)) < 0)
-        message += "FFmpeg error " + std::to_string(openError);
-      else
-        message += errorBuffer;
-      message += " (retrying...)";
-      statusCallback(message);
-    }
+    reportStatus(statusCallback, running,
+                 "Stream unavailable: " + ffmpegError(openError) +
+                     " (retrying...)");
     co_return;
   }
 
-  if (avformat_find_stream_info(resources.formatContext, nullptr) < 0)
+  const int streamInfoError =
+      avformat_find_stream_info(resources.formatContext, nullptr);
+  if (streamInfoError < 0) {
+    reportStatus(statusCallback, running,
+                 "Failed to read stream information: " +
+                     ffmpegError(streamInfoError) + " (retrying...)");
     co_return;
+  }
 
   const int videoStream =
       av_find_best_stream(resources.formatContext, AVMEDIA_TYPE_VIDEO, -1, -1,
                           nullptr, 0);
-  if (videoStream < 0)
+  if (videoStream < 0) {
+    reportStatus(statusCallback, running,
+                 "No video stream found: " + ffmpegError(videoStream) +
+                     " (retrying...)");
     co_return;
+  }
 
   const AVCodecParameters *codecParams =
       resources.formatContext->streams[videoStream]->codecpar;
   const AVCodec *codec = avcodec_find_decoder(codecParams->codec_id);
-  if (!codec)
+  if (!codec) {
+    reportStatus(statusCallback, running,
+                 "Unsupported or unavailable video codec (retrying...)");
     co_return;
+  }
 
   resources.codecContext = avcodec_alloc_context3(codec);
-  if (!resources.codecContext)
+  if (!resources.codecContext) {
+    reportStatus(statusCallback, running,
+                 "Failed to allocate video decoder context (retrying...)");
     co_return;
+  }
 
-  if (avcodec_parameters_to_context(resources.codecContext, codecParams) < 0 ||
-      avcodec_open2(resources.codecContext, codec, nullptr) < 0)
+  const int parametersError =
+      avcodec_parameters_to_context(resources.codecContext, codecParams);
+  if (parametersError < 0) {
+    reportStatus(statusCallback, running,
+                 "Failed to configure video decoder: " +
+                     ffmpegError(parametersError) + " (retrying...)");
     co_return;
+  }
+
+  const int decoderOpenError =
+      avcodec_open2(resources.codecContext, codec, nullptr);
+  if (decoderOpenError < 0) {
+    reportStatus(statusCallback, running,
+                 "Failed to open video decoder: " +
+                     ffmpegError(decoderOpenError) + " (retrying...)");
+    co_return;
+  }
 
   resources.packet = av_packet_alloc();
   resources.frame = av_frame_alloc();
-  if (!resources.packet || !resources.frame)
+  if (!resources.packet || !resources.frame) {
+    reportStatus(statusCallback, running,
+                 "Failed to allocate FFmpeg packet/frame buffers");
     co_return;
+  }
 
   bool hasReportedFrame = false;
-  while (running &&
-         av_read_frame(resources.formatContext, resources.packet) >= 0) {
-    if (resources.packet->stream_index == videoStream &&
-        avcodec_send_packet(resources.codecContext, resources.packet) >= 0) {
-      while (running &&
-             avcodec_receive_frame(resources.codecContext, resources.frame) >=
-                 0) {
-        const int width = resources.frame->width;
-        const int height = resources.frame->height;
+  while (running) {
+    const int readError =
+        av_read_frame(resources.formatContext, resources.packet);
+    if (readError < 0) {
+      if (readError != AVERROR_EOF) {
+        reportStatus(statusCallback, running,
+                     "Stream read error: " + ffmpegError(readError) +
+                         " (retrying...)");
+      } else {
+        reportStatus(statusCallback, running,
+                     "Stream ended (retrying...)");
+      }
+      break;
+    }
 
-        resources.swsContext = sws_getCachedContext(
-            resources.swsContext, width, height,
-            static_cast<AVPixelFormat>(resources.frame->format), width, height,
-            AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr);
-        if (!resources.swsContext)
-          break;
+    if (resources.packet->stream_index == videoStream) {
+      const int sendError =
+          avcodec_send_packet(resources.codecContext, resources.packet);
+      if (sendError < 0) {
+        if (sendError != AVERROR(EAGAIN) && sendError != AVERROR_EOF)
+          reportStatus(statusCallback, running,
+                       "Video packet decode error: " +
+                           ffmpegError(sendError) + " (retrying...)");
+      } else {
+        while (running) {
+          const int receiveError =
+              avcodec_receive_frame(resources.codecContext, resources.frame);
+          if (receiveError < 0) {
+            if (receiveError != AVERROR(EAGAIN) &&
+                receiveError != AVERROR_EOF) {
+              reportStatus(statusCallback, running,
+                           "Video decode error: " +
+                               ffmpegError(receiveError) +
+                               " (retrying...)");
+            }
+            break;
+          }
 
-        VideoFrame output;
-        output.width = width;
-        output.height = height;
-        output.rgba.resize(static_cast<size_t>(width) *
-                           static_cast<size_t>(height) * 4);
+          const int width = resources.frame->width;
+          const int height = resources.frame->height;
 
-        uint8_t *destData[4] = {output.rgba.data(), nullptr, nullptr, nullptr};
-        int destLinesize[4] = {width * 4, 0, 0, 0};
+          if (width <= 0 || height <= 0) {
+            av_frame_unref(resources.frame);
+            reportStatus(statusCallback, running,
+                         "Video decoder returned invalid frame dimensions");
+            break;
+          }
 
-        sws_scale(resources.swsContext, resources.frame->data,
-                  resources.frame->linesize, 0, height, destData,
-                  destLinesize);
+          resources.swsContext = sws_getCachedContext(
+              resources.swsContext, width, height,
+              static_cast<AVPixelFormat>(resources.frame->format), width,
+              height, AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr,
+              nullptr);
+          if (!resources.swsContext) {
+            av_frame_unref(resources.frame);
+            reportStatus(statusCallback, running,
+                         "Failed to initialize video pixel conversion");
+            break;
+          }
 
-        av_frame_unref(resources.frame);
-        if (!hasReportedFrame) {
-          if (statusCallback)
-            statusCallback("");
-          hasReportedFrame = true;
+          VideoFrame output;
+          output.width = width;
+          output.height = height;
+          output.rgba.resize(static_cast<size_t>(width) *
+                             static_cast<size_t>(height) * 4);
+
+          uint8_t *destData[4] = {output.rgba.data(), nullptr, nullptr,
+                                  nullptr};
+          int destLinesize[4] = {width * 4, 0, 0, 0};
+
+          const int scaledHeight =
+              sws_scale(resources.swsContext, resources.frame->data,
+                        resources.frame->linesize, 0, height, destData,
+                        destLinesize);
+          if (scaledHeight <= 0) {
+            av_frame_unref(resources.frame);
+            reportStatus(statusCallback, running,
+                         "Failed to convert decoded video frame");
+            break;
+          }
+
+          av_frame_unref(resources.frame);
+          if (!hasReportedFrame) {
+            reportStatus(statusCallback, running, "");
+            hasReportedFrame = true;
+          }
+          co_yield std::move(output);
         }
-        co_yield std::move(output);
       }
     }
 

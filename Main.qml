@@ -20,15 +20,28 @@ ApplicationWindow {
             source: "image://video/frame"
         }
 
-        Text {
+        Rectangle {
             anchors.centerIn: parent
-            width: parent.width - 80
-            color: "white"
-            font.pixelSize: 24
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.Wrap
-            text: streamStatus.message
-            visible: text.length > 0
+            width: Math.min(parent.width - 40,
+                            statusText.implicitWidth + 40)
+            height: statusText.implicitHeight + 24
+            radius: 8
+            color: "#CC202020"
+            border.color: "#CCFFFFFF"
+            border.width: 1
+            visible: streamStatus.message.length > 0
+
+            Text {
+                id: statusText
+                anchors.centerIn: parent
+                width: parent.width - 40
+                color: "white"
+                font.pixelSize: 22
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                wrapMode: Text.Wrap
+                text: streamStatus.message
+            }
         }
 
         Timer {
