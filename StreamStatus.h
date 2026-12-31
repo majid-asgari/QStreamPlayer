@@ -5,25 +5,25 @@
 #include <QString>
 
 class StreamStatus : public QObject {
-  Q_OBJECT
-  Q_PROPERTY(QString message READ message NOTIFY messageChanged)
+    Q_OBJECT
+    Q_PROPERTY(QString message READ message NOTIFY messageChanged)
 
-public:
-  QString message() const { return currentMessage; }
+  public:
+    QString message() const { return currentMessage; }
 
-  void setMessage(const QString &message) {
-    if (currentMessage == message)
-      return;
+    void setMessage(const QString& message) {
+        if (currentMessage == message)
+            return;
 
-    currentMessage = message;
-    emit messageChanged();
-  }
+        currentMessage = message;
+        emit messageChanged();
+    }
 
-signals:
-  void messageChanged();
+  signals:
+    void messageChanged();
 
-private:
-  QString currentMessage;
+  private:
+    QString currentMessage;
 };
 
 #endif

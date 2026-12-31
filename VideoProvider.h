@@ -6,30 +6,29 @@
 #include <QQuickImageProvider>
 
 class VideoProvider : public QQuickImageProvider {
-public:
-  VideoProvider() : QQuickImageProvider(QQuickImageProvider::Image) {
-    currentFrame = QImage(1, 1, QImage::Format_RGB32);
-    currentFrame.fill(qRgb(0, 0, 0));
-  }
+  public:
+    VideoProvider() : QQuickImageProvider(QQuickImageProvider::Image) {
+        currentFrame = QImage(1, 1, QImage::Format_RGB32);
+        currentFrame.fill(qRgb(0, 0, 0));
+    }
 
-  void setFrame(const QImage &frame) {
-    QMutexLocker locker(&mutex);
-    currentFrame = frame;
-  }
+    void setFrame(const QImage& frame) {
+        QMutexLocker locker(&mutex);
+        currentFrame = frame;
+    }
 
-  QImage requestImage(const QString &id, QSize *size,
-                      const QSize &requestedSize) override {
-    QMutexLocker locker(&mutex);
+    QImage requestImage(const QString& id, QSize* size, const QSize& requestedSize) override {
+        QMutexLocker locker(&mutex);
 
-    if (size)
-      *size = currentFrame.size();
+        if (size)
+            *size = currentFrame.size();
 
-    return currentFrame;
-  }
+        return currentFrame;
+    }
 
-private:
-  QImage currentFrame;
-  QMutex mutex;
+  private:
+    QImage currentFrame;
+    QMutex mutex;
 };
 
 #endif
