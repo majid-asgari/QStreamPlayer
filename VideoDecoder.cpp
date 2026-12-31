@@ -1,15 +1,16 @@
 
 #include "VideoDecoder.h"
 
+#include <utility>
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
-#include <libavutil/imgutils.h>
 #include <libswscale/swscale.h>
 }
 
-VideoDecoder::VideoDecoder(const QString &url, VideoProvider *p)
-    : streamUrl(url), provider(p) {}
+VideoDecoder::VideoDecoder(std::string url, FrameCallback callback)
+    : streamUrl(std::move(url)), frameCallback(std::move(callback)) {}
 
 VideoDecoder::~VideoDecoder() {
   stop();
@@ -17,6 +18,19 @@ VideoDecoder::~VideoDecoder() {
 }
 
 void VideoDecoder::stop() { running = false; }
+
+void VideoDecoder::start() {
+  if (decoderThread.joinable())
+    return;
+
+  running = true;
+  decoderThread = std::thread(&VideoDecoder::run, this);
+}
+
+void VideoDecoder::wait() {
+  if (decoderThread.joinable())
+    decoderThread.join();
+}
 
 void VideoDecoder::run() {
   AVFormatContext *formatContext = nullptr;
@@ -43,15 +57,19 @@ void VideoDecoder::run() {
   };
 
   // Open stream
-  if (avformat_open_input(&formatContext, streamUrl.toUtf8().constData(),
-                          nullptr, nullptr) < 0) {
+  avformat_network_init();
+
+  if (avformat_open_input(&formatContext, streamUrl.c_str(), nullptr,
+                          nullptr) < 0) {
     cleanup();
+    avformat_network_deinit();
     return;
   }
 
   // Find stream information
   if (avformat_find_stream_info(formatContext, nullptr) < 0) {
     cleanup();
+    avformat_network_deinit();
     return;
   }
 
@@ -61,6 +79,7 @@ void VideoDecoder::run() {
 
   if (videoStream < 0) {
     cleanup();
+    avformat_network_deinit();
     return;
   }
 
@@ -72,6 +91,7 @@ void VideoDecoder::run() {
 
   if (!codec) {
     cleanup();
+    avformat_network_deinit();
     return;
   }
 
@@ -80,16 +100,19 @@ void VideoDecoder::run() {
 
   if (!codecContext) {
     cleanup();
+    avformat_network_deinit();
     return;
   }
 
   if (avcodec_parameters_to_context(codecContext, codecParams) < 0) {
     cleanup();
+    avformat_network_deinit();
     return;
   }
 
   if (avcodec_open2(codecContext, codec, nullptr) < 0) {
     cleanup();
+    avformat_network_deinit();
     return;
   }
 
@@ -98,6 +121,7 @@ void VideoDecoder::run() {
 
   if (!packet || !frame) {
     cleanup();
+    avformat_network_deinit();
     return;
   }
 
@@ -116,16 +140,19 @@ void VideoDecoder::run() {
           if (!swsContext)
             break;
 
-          QImage image(width, height, QImage::Format_RGBA8888);
+          VideoFrame output;
+          output.width = width;
+          output.height = height;
+          output.rgba.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
 
-          uint8_t *destData[4] = {image.bits(), nullptr, nullptr, nullptr};
-
-          int destLinesize[4] = {(int)image.bytesPerLine(), 0, 0, 0};
+          uint8_t *destData[4] = {output.rgba.data(), nullptr, nullptr, nullptr};
+          int destLinesize[4] = {width * 4, 0, 0, 0};
 
           sws_scale(swsContext, frame->data, frame->linesize, 0, height,
                     destData, destLinesize);
 
-          provider->setFrame(image);
+          if (frameCallback)
+            frameCallback(std::move(output));
 
           av_frame_unref(frame);
         }
@@ -136,4 +163,5 @@ void VideoDecoder::run() {
   }
 
   cleanup();
+  avformat_network_deinit();
 }

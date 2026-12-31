@@ -7,7 +7,10 @@
 
 class VideoProvider : public QQuickImageProvider {
 public:
-  VideoProvider() : QQuickImageProvider(QQuickImageProvider::Image) {}
+  VideoProvider() : QQuickImageProvider(QQuickImageProvider::Image) {
+    currentFrame = QImage(1, 1, QImage::Format_RGB32);
+    currentFrame.fill(qRgb(0, 0, 0));
+  }
 
   void setFrame(const QImage &frame) {
     QMutexLocker locker(&mutex);

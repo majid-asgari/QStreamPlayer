@@ -1,28 +1,40 @@
 #ifndef VIDEODECODER_H
 #define VIDEODECODER_H
 
-#include <QString>
-#include <QThread>
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <thread>
+#include <vector>
 
-#include "VideoProvider.h"
+struct VideoFrame {
+  int width = 0;
+  int height = 0;
+  std::vector<std::uint8_t> rgba;
+};
 
-class VideoDecoder : public QThread {
-  Q_OBJECT
-
+class VideoDecoder {
 public:
-  VideoDecoder(const QString &url, VideoProvider *provider);
+  using FrameCallback = std::function<void(VideoFrame)>;
 
+  VideoDecoder(std::string url, FrameCallback callback);
   ~VideoDecoder();
 
-  void stop();
+  VideoDecoder(const VideoDecoder &) = delete;
+  VideoDecoder &operator=(const VideoDecoder &) = delete;
 
-protected:
-  void run() override;
+  void start();
+  void stop();
+  void wait();
 
 private:
-  QString streamUrl;
-  VideoProvider *provider;
-  bool running = true;
+  void run();
+
+  std::string streamUrl;
+  FrameCallback frameCallback;
+  std::atomic<bool> running{false};
+  std::thread decoderThread;
 };
 
 #endif
