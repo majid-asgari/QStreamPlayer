@@ -11,6 +11,8 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/error.h>
+#include <libavutil/hwcontext.h>
+#include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
 }
 
@@ -83,6 +85,7 @@ namespace {
         AVCodecContext* codecContext = nullptr;
         AVPacket* packet = nullptr;
         AVFrame* frame = nullptr;
+        AVFrame* softwareFrame = nullptr;
         SwsContext* swsContext = nullptr;
         bool networkInitialized = false;
 
@@ -91,6 +94,8 @@ namespace {
                 av_packet_free(&packet);
             if (frame)
                 av_frame_free(&frame);
+            if (softwareFrame)
+                av_frame_free(&softwareFrame);
             if (swsContext)
                 sws_freeContext(swsContext);
             if (codecContext)
@@ -101,6 +106,109 @@ namespace {
                 avformat_network_deinit();
         }
     };
+
+    struct HardwareDecoder {
+        AVPixelFormat pixelFormat = AV_PIX_FMT_NONE;
+        AVHWDeviceType deviceType = AV_HWDEVICE_TYPE_NONE;
+        const char* name = nullptr;
+        bool active = false;
+    };
+
+    AVPixelFormat selectDecoderPixelFormat(AVCodecContext* codecContext, const AVPixelFormat* formats) {
+        auto* hardwareDecoder = static_cast<HardwareDecoder*>(codecContext->opaque);
+        if (hardwareDecoder && hardwareDecoder->active &&
+            hardwareDecoder->pixelFormat != AV_PIX_FMT_NONE) {
+            for (const AVPixelFormat* format = formats; *format != AV_PIX_FMT_NONE; ++format) {
+                if (*format == hardwareDecoder->pixelFormat)
+                    return *format;
+            }
+        }
+
+        for (const AVPixelFormat* format = formats; *format != AV_PIX_FMT_NONE; ++format)
+            return *format;
+        return AV_PIX_FMT_NONE;
+    }
+
+    bool configureHardwareDecoder(AVCodecContext* codecContext, const AVCodec* codec,
+                                  HardwareDecoder& hardwareDecoder) {
+        codecContext->opaque = &hardwareDecoder;
+        codecContext->get_format = selectDecoderPixelFormat;
+
+        const char* preferredTypes[] = {
+#if defined(_WIN32)
+            "d3d11va",
+            "dxva2",
+            "cuda",
+            "qsv",
+#elif defined(__APPLE__)
+            "videotoolbox",
+            "vulkan",
+#else
+            "vaapi",
+            "vdpau",
+            "cuda",
+            "qsv",
+            "vulkan",
+#endif
+        };
+
+        for (const char* typeName : preferredTypes) {
+            const AVHWDeviceType deviceType = av_hwdevice_find_type_by_name(typeName);
+            if (deviceType == AV_HWDEVICE_TYPE_NONE)
+                continue;
+
+            for (int index = 0;; ++index) {
+                const AVCodecHWConfig* config = avcodec_get_hw_config(codec, index);
+                if (!config)
+                    break;
+                if (!(config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX))
+                    continue;
+                if (config->device_type != deviceType)
+                    continue;
+
+                AVBufferRef* deviceContext = nullptr;
+                if (av_hwdevice_ctx_create(&deviceContext, deviceType, nullptr, nullptr, 0) < 0)
+                    break;
+
+                codecContext->hw_device_ctx = av_buffer_ref(deviceContext);
+                av_buffer_unref(&deviceContext);
+                if (!codecContext->hw_device_ctx)
+                    continue;
+
+                hardwareDecoder.pixelFormat = config->pix_fmt;
+                hardwareDecoder.deviceType = deviceType;
+                hardwareDecoder.name = av_hwdevice_get_type_name(deviceType);
+                hardwareDecoder.active = true;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    AVFrame* transferHardwareFrame(DecoderResources& resources, HardwareDecoder& hardwareDecoder) {
+        if (!hardwareDecoder.active || resources.frame->format != hardwareDecoder.pixelFormat)
+            return resources.frame;
+        if (!resources.softwareFrame)
+            resources.softwareFrame = av_frame_alloc();
+        if (!resources.softwareFrame)
+            return nullptr;
+
+        AVPixelFormat softwareFormat = AV_PIX_FMT_NONE;
+        if (resources.frame->hw_frames_ctx) {
+            const AVHWFramesContext* framesContext =
+                reinterpret_cast<AVHWFramesContext*>(resources.frame->hw_frames_ctx->data);
+            softwareFormat = framesContext->sw_format;
+        }
+        if (softwareFormat == AV_PIX_FMT_NONE)
+            softwareFormat = AV_PIX_FMT_NV12;
+
+        resources.softwareFrame->format = softwareFormat;
+        if (av_hwframe_transfer_data(resources.softwareFrame, resources.frame, 0) < 0)
+            return nullptr;
+        av_frame_copy_props(resources.softwareFrame, resources.frame);
+        return resources.softwareFrame;
+    }
 
     Generator<VideoFrame> decodeFrames(const std::string& streamUrl, std::atomic<bool>& running,
                                        const VideoDecoder::StatusCallback& statusCallback) {
@@ -164,7 +272,21 @@ namespace {
             co_return;
         }
 
-        const int decoderOpenError = avcodec_open2(resources.codecContext, codec, nullptr);
+        HardwareDecoder hardwareDecoder;
+        const bool hardwareConfigured = configureHardwareDecoder(resources.codecContext, codec, hardwareDecoder);
+        int decoderOpenError = avcodec_open2(resources.codecContext, codec, nullptr);
+
+        if (decoderOpenError < 0 && hardwareConfigured) {
+            avcodec_free_context(&resources.codecContext);
+            resources.codecContext = avcodec_alloc_context3(codec);
+            if (resources.codecContext) {
+                const int retryParametersError = avcodec_parameters_to_context(resources.codecContext, codecParams);
+                if (retryParametersError >= 0)
+                    decoderOpenError = avcodec_open2(resources.codecContext, codec, nullptr);
+                hardwareDecoder = {};
+            }
+        }
+
         if (decoderOpenError < 0) {
             reportStatus(statusCallback, running,
                          "Failed to open video decoder: " + ffmpegError(decoderOpenError) + " (retrying...)");
@@ -208,20 +330,30 @@ namespace {
                             break;
                         }
 
-                        const int width = resources.frame->width;
-                        const int height = resources.frame->height;
+                        AVFrame* decodedFrame = transferHardwareFrame(resources, hardwareDecoder);
+                        if (!decodedFrame) {
+                            av_frame_unref(resources.frame);
+                            reportStatus(statusCallback, running,
+                                         "Failed to transfer hardware-decoded frame to CPU");
+                            break;
+                        }
+
+                        const int width = decodedFrame->width;
+                        const int height = decodedFrame->height;
 
                         if (width <= 0 || height <= 0) {
                             av_frame_unref(resources.frame);
+                            av_frame_unref(resources.softwareFrame);
                             reportStatus(statusCallback, running, "Video decoder returned invalid frame dimensions");
                             break;
                         }
 
                         resources.swsContext = sws_getCachedContext(
-                            resources.swsContext, width, height, static_cast<AVPixelFormat>(resources.frame->format),
+                            resources.swsContext, width, height, static_cast<AVPixelFormat>(decodedFrame->format),
                             width, height, AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr);
                         if (!resources.swsContext) {
                             av_frame_unref(resources.frame);
+                            av_frame_unref(resources.softwareFrame);
                             reportStatus(statusCallback, running, "Failed to initialize video pixel conversion");
                             break;
                         }
@@ -235,15 +367,17 @@ namespace {
                         int destLinesize[4] = {width * 4, 0, 0, 0};
 
                         const int scaledHeight =
-                            sws_scale(resources.swsContext, resources.frame->data, resources.frame->linesize, 0, height,
+                            sws_scale(resources.swsContext, decodedFrame->data, decodedFrame->linesize, 0, height,
                                       destData, destLinesize);
                         if (scaledHeight <= 0) {
                             av_frame_unref(resources.frame);
+                            av_frame_unref(resources.softwareFrame);
                             reportStatus(statusCallback, running, "Failed to convert decoded video frame");
                             break;
                         }
 
                         av_frame_unref(resources.frame);
+                        av_frame_unref(resources.softwareFrame);
                         if (!hasReportedFrame) {
                             reportStatus(statusCallback, running, "");
                             hasReportedFrame = true;
