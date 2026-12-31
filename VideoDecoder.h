@@ -19,8 +19,10 @@ struct VideoFrame {
 class VideoDecoder {
 public:
   using FrameCallback = std::function<void(VideoFrame)>;
+  using StatusCallback = std::function<void(const std::string &)>;
 
-  VideoDecoder(std::string url, FrameCallback callback);
+  VideoDecoder(std::string url, FrameCallback callback,
+               StatusCallback statusCallback);
   ~VideoDecoder();
 
   VideoDecoder(const VideoDecoder &) = delete;
@@ -35,6 +37,7 @@ private:
 
   std::string streamUrl;
   FrameCallback frameCallback;
+  StatusCallback statusCallback;
   std::atomic<bool> running{false};
   std::condition_variable retryCondition;
   std::mutex retryMutex;

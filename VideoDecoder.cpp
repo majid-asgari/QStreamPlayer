@@ -10,6 +10,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/error.h>
 #include <libswscale/swscale.h>
 }
 
@@ -92,8 +93,9 @@ struct DecoderResources {
   }
 };
 
-Generator<VideoFrame> decodeFrames(const std::string &streamUrl,
-                                   std::atomic<bool> &running) {
+Generator<VideoFrame> decodeFrames(
+    const std::string &streamUrl, std::atomic<bool> &running,
+    const VideoDecoder::StatusCallback &statusCallback) {
   DecoderResources resources;
 
   avformat_network_init();
@@ -103,14 +105,27 @@ Generator<VideoFrame> decodeFrames(const std::string &streamUrl,
   if (!resources.formatContext)
     co_return;
 
-  resources.formatContext->interrupt_callback.callback = [](void *opaque) -> int {
+  resources.formatContext->interrupt_callback.callback =
+      [](void *opaque) -> int {
     return static_cast<const std::atomic<bool> *>(opaque)->load() ? 0 : 1;
   };
   resources.formatContext->interrupt_callback.opaque = &running;
 
-  if (avformat_open_input(&resources.formatContext, streamUrl.c_str(), nullptr,
-                          nullptr) < 0)
+  const int openError = avformat_open_input(
+      &resources.formatContext, streamUrl.c_str(), nullptr, nullptr);
+  if (openError < 0) {
+    if (statusCallback && running.load()) {
+      char errorBuffer[AV_ERROR_MAX_STRING_SIZE] = {};
+      std::string message = "Stream unavailable: ";
+      if (av_strerror(openError, errorBuffer, sizeof(errorBuffer)) < 0)
+        message += "FFmpeg error " + std::to_string(openError);
+      else
+        message += errorBuffer;
+      message += " (retrying...)";
+      statusCallback(message);
+    }
     co_return;
+  }
 
   if (avformat_find_stream_info(resources.formatContext, nullptr) < 0)
     co_return;
@@ -140,6 +155,7 @@ Generator<VideoFrame> decodeFrames(const std::string &streamUrl,
   if (!resources.packet || !resources.frame)
     co_return;
 
+  bool hasReportedFrame = false;
   while (running &&
          av_read_frame(resources.formatContext, resources.packet) >= 0) {
     if (resources.packet->stream_index == videoStream &&
@@ -171,6 +187,11 @@ Generator<VideoFrame> decodeFrames(const std::string &streamUrl,
                   destLinesize);
 
         av_frame_unref(resources.frame);
+        if (!hasReportedFrame) {
+          if (statusCallback)
+            statusCallback("");
+          hasReportedFrame = true;
+        }
         co_yield std::move(output);
       }
     }
@@ -181,8 +202,10 @@ Generator<VideoFrame> decodeFrames(const std::string &streamUrl,
 
 } // namespace
 
-VideoDecoder::VideoDecoder(std::string url, FrameCallback callback)
-    : streamUrl(std::move(url)), frameCallback(std::move(callback)) {}
+VideoDecoder::VideoDecoder(std::string url, FrameCallback callback,
+                           StatusCallback statusCallback)
+    : streamUrl(std::move(url)), frameCallback(std::move(callback)),
+      statusCallback(std::move(statusCallback)) {}
 
 VideoDecoder::~VideoDecoder() {
   stop();
@@ -212,7 +235,7 @@ void VideoDecoder::wait() {
 
 void VideoDecoder::run() {
   while (running) {
-    auto frames = decodeFrames(streamUrl, running);
+    auto frames = decodeFrames(streamUrl, running, statusCallback);
     while (running) {
       VideoFrame *frame = frames.next();
       if (!frame)
