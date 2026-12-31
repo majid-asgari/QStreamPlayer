@@ -18,8 +18,8 @@ class VideoDecoder {
     using FrameCallback = std::function<void(std::unique_ptr<VideoFrame>)>;
     using StatusCallback = std::function<void(const std::string&)>;
 
-    VideoDecoder(std::string url, FrameFactory frameFactory, FrameCallback callback,
-                 StatusCallback statusCallback);
+    VideoDecoder() = delete;
+    VideoDecoder(std::string url, FrameFactory frameFactory, FrameCallback callback, StatusCallback statusCallback);
     ~VideoDecoder();
 
     VideoDecoder(const VideoDecoder&) = delete;
