@@ -5,23 +5,21 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
-#include <vector>
 
-struct VideoFrame {
-    int width = 0;
-    int height = 0;
-    std::vector<std::uint8_t> rgba;
-};
+#include "VideoFrame.h"
 
 class VideoDecoder {
   public:
-    using FrameCallback = std::function<void(VideoFrame)>;
+    using FrameFactory = std::function<std::unique_ptr<VideoFrame>(int, int)>;
+    using FrameCallback = std::function<void(std::unique_ptr<VideoFrame>)>;
     using StatusCallback = std::function<void(const std::string&)>;
 
-    VideoDecoder(std::string url, FrameCallback callback, StatusCallback statusCallback);
+    VideoDecoder(std::string url, FrameFactory frameFactory, FrameCallback callback,
+                 StatusCallback statusCallback);
     ~VideoDecoder();
 
     VideoDecoder(const VideoDecoder&) = delete;
@@ -35,6 +33,7 @@ class VideoDecoder {
     void run();
 
     std::string streamUrl;
+    FrameFactory frameFactory;
     FrameCallback frameCallback;
     StatusCallback statusCallback;
     std::atomic<bool> running{false};

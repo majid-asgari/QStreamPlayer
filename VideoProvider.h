@@ -4,6 +4,7 @@
 #include <QImage>
 #include <QMutex>
 #include <QQuickImageProvider>
+#include <utility>
 
 class VideoProvider : public QQuickImageProvider {
   public:
@@ -12,9 +13,9 @@ class VideoProvider : public QQuickImageProvider {
         currentFrame.fill(qRgb(0, 0, 0));
     }
 
-    void setFrame(const QImage& frame) {
+    void setFrame(QImage frame) {
         QMutexLocker locker(&mutex);
-        currentFrame = frame;
+        currentFrame = std::move(frame);
     }
 
     QImage requestImage(const QString& id, QSize* size, const QSize& requestedSize) override {

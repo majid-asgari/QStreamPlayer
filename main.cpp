@@ -4,11 +4,14 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <cstdio>
-#include <cstring>
+#include <functional>
+#include <memory>
+#include <utility>
 
 #include "StreamStatus.h"
 #include "VideoDecoder.h"
 #include "VideoProvider.h"
+#include "QImageVideoFrame.h"
 
 namespace {
     StreamStatus* applicationStatus = nullptr;
@@ -32,6 +35,31 @@ namespace {
         QMetaObject::invokeMethod(
             applicationStatus, [status] { applicationStatus->setMessage(status); }, Qt::QueuedConnection);
     }
+
+    std::unique_ptr<VideoFrame> createVideoFrame(int width, int height) {
+        return std::make_unique<QImageVideoFrame>(width, height);
+    }
+
+    void destroyVideoFrame(void* info) {
+        delete static_cast<VideoFrame*>(info);
+    }
+
+    void setVideoFrame(VideoProvider* provider, std::unique_ptr<VideoFrame> frame) {
+        auto* owner = frame.release();
+        QImage image(owner->rgbaData(), owner->width(), owner->height(), owner->rgbaBytesPerLine(),
+                     QImage::Format_RGBA8888, destroyVideoFrame, owner);
+        if (image.isNull()) {
+            qWarning() << "Failed to wrap converted video frame";
+            return;
+        }
+        provider->setFrame(std::move(image));
+    }
+
+    void updateStreamStatus(StreamStatus* statusObject, const std::string& message) {
+        const QString status = QString::fromStdString(message);
+        QMetaObject::invokeMethod(
+            statusObject, [statusObject, status] { statusObject->setMessage(status); }, Qt::QueuedConnection);
+    }
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -50,19 +78,9 @@ int main(int argc, char* argv[]) {
     // 192.168.1.101
     VideoDecoder decoder(
         "rtsp://127.0.0.1:8554/stream",
-        [provider](VideoFrame frame) {
-            if (frame.width <= 0 || frame.height <= 0 ||
-                frame.rgba.size() != static_cast<size_t>(frame.width) * frame.height * 4)
-                return;
-            QImage image(frame.width, frame.height, QImage::Format_RGBA8888);
-            std::memcpy(image.bits(), frame.rgba.data(), static_cast<size_t>(frame.width) * frame.height * 4);
-            provider->setFrame(image);
-        },
-        [&streamStatus](const std::string& message) {
-            const QString status = QString::fromStdString(message);
-            QMetaObject::invokeMethod(
-                &streamStatus, [&streamStatus, status] { streamStatus.setMessage(status); }, Qt::QueuedConnection);
-        });
+        createVideoFrame,
+        std::bind_front(setVideoFrame, provider),
+        std::bind_front(updateStreamStatus, &streamStatus));
 
     decoder.start();
 

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <coroutine>
 #include <exception>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -210,10 +211,16 @@ namespace {
         return resources.softwareFrame;
     }
 
-    Generator<VideoFrame> decodeFrames(const std::string& streamUrl, std::atomic<bool>& running,
-                                       const VideoDecoder::StatusCallback& statusCallback,
-                                       bool& hardwareEnabled) {
+    Generator<std::unique_ptr<VideoFrame>> decodeFrames(
+        const std::string& streamUrl, const VideoDecoder::FrameFactory& frameFactory,
+        std::atomic<bool>& running, const VideoDecoder::StatusCallback& statusCallback,
+        bool& hardwareEnabled) {
         DecoderResources resources;
+
+        if (!frameFactory) {
+            reportStatus(statusCallback, running, "No video frame factory configured");
+            co_return;
+        }
 
         const int networkError = avformat_network_init();
         if (networkError < 0) {
@@ -375,13 +382,26 @@ namespace {
                             break;
                         }
 
-                        VideoFrame output;
-                        output.width = width;
-                        output.height = height;
-                        output.rgba.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
+                        if (width > std::numeric_limits<int>::max() / 4) {
+                            av_frame_unref(resources.frame);
+                            av_frame_unref(resources.softwareFrame);
+                            reportStatus(statusCallback, running, "Video frame dimensions are too large");
+                            break;
+                        }
 
-                        uint8_t* destData[4] = {output.rgba.data(), nullptr, nullptr, nullptr};
-                        int destLinesize[4] = {width * 4, 0, 0, 0};
+                        std::unique_ptr<VideoFrame> output = frameFactory(width, height);
+                        uint8_t* outputData = output ? output->rgbaData() : nullptr;
+                        const int outputBytesPerLine = output ? output->rgbaBytesPerLine() : 0;
+                        if (!output || output->width() != width || output->height() != height ||
+                            !outputData || outputBytesPerLine < width * 4) {
+                            av_frame_unref(resources.frame);
+                            av_frame_unref(resources.softwareFrame);
+                            reportStatus(statusCallback, running, "Failed to allocate output video frame buffer");
+                            break;
+                        }
+
+                        uint8_t* destData[4] = {outputData, nullptr, nullptr, nullptr};
+                        int destLinesize[4] = {outputBytesPerLine, 0, 0, 0};
 
                         const int scaledHeight =
                             sws_scale(resources.swsContext, decodedFrame->data, decodedFrame->linesize, 0, height,
@@ -410,8 +430,10 @@ namespace {
 
 }  // namespace
 
-VideoDecoder::VideoDecoder(std::string url, FrameCallback callback, StatusCallback statusCallback)
-    : streamUrl(std::move(url)), frameCallback(std::move(callback)), statusCallback(std::move(statusCallback)) {}
+VideoDecoder::VideoDecoder(std::string url, FrameFactory frameFactory, FrameCallback callback,
+                           StatusCallback statusCallback)
+    : streamUrl(std::move(url)), frameFactory(std::move(frameFactory)),
+      frameCallback(std::move(callback)), statusCallback(std::move(statusCallback)) {}
 
 VideoDecoder::~VideoDecoder() {
     stop();
@@ -442,9 +464,9 @@ void VideoDecoder::wait() {
 void VideoDecoder::run() {
     bool hardwareEnabled = true;
     while (running) {
-        auto frames = decodeFrames(streamUrl, running, statusCallback, hardwareEnabled);
+        auto frames = decodeFrames(streamUrl, frameFactory, running, statusCallback, hardwareEnabled);
         while (running) {
-            VideoFrame* frame = frames.next();
+            auto* frame = frames.next();
             if (!frame)
                 break;
 
