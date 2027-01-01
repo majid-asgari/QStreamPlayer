@@ -4,6 +4,7 @@
 #include <chrono>
 #include <coroutine>
 #include <exception>
+#include <iostream>
 #include <limits>
 #include <optional>
 #include <utility>
@@ -174,6 +175,7 @@ namespace {
                 hardwareDecoder.deviceType = deviceType;
                 hardwareDecoder.name = av_hwdevice_get_type_name(deviceType);
                 hardwareDecoder.active = true;
+                std::cout << "Hardware Decoder use [" << typeName << "]\n";
                 return true;
             }
         }
@@ -210,8 +212,6 @@ namespace {
                                                         std::atomic<bool>& running,
                                                         const VideoDecoder::StatusCallback& statusCallback,
                                                         bool& hardwareEnabled) {
-        DecoderResources resources;
-
         if (!frameFactory) {
             reportStatus(statusCallback, running, "No video frame factory configured");
             co_return;
@@ -222,6 +222,8 @@ namespace {
             reportStatus(statusCallback, running, "Network initialization failed: " + ffmpegError(networkError));
             co_return;
         }
+
+        DecoderResources resources;
         resources.networkInitialized = true;
 
         resources.formatContext = avformat_alloc_context();
