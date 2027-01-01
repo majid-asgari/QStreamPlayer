@@ -26,11 +26,12 @@ class VideoDecoder {
     VideoDecoder& operator=(const VideoDecoder&) = delete;
 
     void start();
-    void stop();
-    void wait();
-
-  private:
+    void shutdown();
+    
+    private:
     void run();
+    void wait();
+    void stop();
 
     std::string streamUrl;
     FrameFactory frameFactory;

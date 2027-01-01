@@ -89,15 +89,13 @@ int main(int argc, char* argv[]) {
 
     if (engine.rootObjects().isEmpty()) {
         streamStatus.setMessage("Failed to load the application interface");
-        decoder.stop();
-        decoder.wait();
+        decoder.shutdown();
         return -1;
     }
 
     int result = app.exec();
 
-    decoder.stop();
-    decoder.wait();
+    decoder.shutdown();
 
     return result;
 }

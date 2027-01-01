@@ -436,8 +436,7 @@ VideoDecoder::VideoDecoder(std::string url, FrameFactory frameFactory, FrameCall
       frameCallback(std::move(callback)), statusCallback(std::move(statusCallback)) {}
 
 VideoDecoder::~VideoDecoder() {
-    stop();
-    wait();
+    shutdown();
 }
 
 void VideoDecoder::stop() {
@@ -459,6 +458,11 @@ void VideoDecoder::start() {
 void VideoDecoder::wait() {
     if (decoderThread.joinable())
         decoderThread.join();
+}
+
+void VideoDecoder::shutdown() {
+    stop();
+    wait();
 }
 
 void VideoDecoder::run() {
