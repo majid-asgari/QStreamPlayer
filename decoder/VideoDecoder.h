@@ -27,8 +27,8 @@ class VideoDecoder {
 
     void start();
     void shutdown();
-    
-    private:
+
+  private:
     void run();
     void wait();
     void stop();

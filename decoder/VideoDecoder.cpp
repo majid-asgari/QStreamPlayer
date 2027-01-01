@@ -117,16 +117,14 @@ namespace {
 
     AVPixelFormat selectDecoderPixelFormat(AVCodecContext* codecContext, const AVPixelFormat* formats) {
         auto* hardwareDecoder = static_cast<HardwareDecoder*>(codecContext->opaque);
-        if (hardwareDecoder && hardwareDecoder->active &&
-            hardwareDecoder->pixelFormat != AV_PIX_FMT_NONE) {
+        if (hardwareDecoder && hardwareDecoder->active && hardwareDecoder->pixelFormat != AV_PIX_FMT_NONE) {
             for (const AVPixelFormat* format = formats; *format != AV_PIX_FMT_NONE; ++format) {
                 if (*format == hardwareDecoder->pixelFormat)
                     return *format;
             }
         }
 
-        for (const AVPixelFormat* format = formats; *format != AV_PIX_FMT_NONE; ++format)
-            return *format;
+        for (const AVPixelFormat* format = formats; *format != AV_PIX_FMT_NONE; ++format) return *format;
         return AV_PIX_FMT_NONE;
     }
 
@@ -145,11 +143,7 @@ namespace {
             "videotoolbox",
             "vulkan",
 #else
-            "vaapi",
-            "vdpau",
-            "cuda",
-            "qsv",
-            "vulkan",
+            "vaapi", "vdpau", "cuda", "qsv", "vulkan",
 #endif
         };
 
@@ -211,10 +205,11 @@ namespace {
         return resources.softwareFrame;
     }
 
-    Generator<std::unique_ptr<VideoFrame>> decodeFrames(
-        const std::string& streamUrl, const VideoDecoder::FrameFactory& frameFactory,
-        std::atomic<bool>& running, const VideoDecoder::StatusCallback& statusCallback,
-        bool& hardwareEnabled) {
+    Generator<std::unique_ptr<VideoFrame>> decodeFrames(const std::string& streamUrl,
+                                                        const VideoDecoder::FrameFactory& frameFactory,
+                                                        std::atomic<bool>& running,
+                                                        const VideoDecoder::StatusCallback& statusCallback,
+                                                        bool& hardwareEnabled) {
         DecoderResources resources;
 
         if (!frameFactory) {
@@ -289,8 +284,7 @@ namespace {
             hardwareEnabled = false;
             reportStatus(statusCallback, running,
                          "Hardware decoder (" + std::string(hardwareDecoder.name) +
-                             ") failed to open: " + ffmpegError(decoderOpenError) +
-                             "; switching to CPU decoder");
+                             ") failed to open: " + ffmpegError(decoderOpenError) + "; switching to CPU decoder");
             avcodec_free_context(&resources.codecContext);
             resources.codecContext = avcodec_alloc_context3(codec);
             if (resources.codecContext) {
@@ -308,8 +302,7 @@ namespace {
         }
 
         if (hardwareDecoder.active)
-            reportStatus(statusCallback, running,
-                         "Using " + std::string(hardwareDecoder.name) + " hardware decoder");
+            reportStatus(statusCallback, running, "Using " + std::string(hardwareDecoder.name) + " hardware decoder");
 
         resources.packet = av_packet_alloc();
         resources.frame = av_frame_alloc();
@@ -392,8 +385,8 @@ namespace {
                         std::unique_ptr<VideoFrame> output = frameFactory(width, height);
                         uint8_t* outputData = output ? output->rgbaData() : nullptr;
                         const int outputBytesPerLine = output ? output->rgbaBytesPerLine() : 0;
-                        if (!output || output->width() != width || output->height() != height ||
-                            !outputData || outputBytesPerLine < width * 4) {
+                        if (!output || output->width() != width || output->height() != height || !outputData ||
+                            outputBytesPerLine < width * 4) {
                             av_frame_unref(resources.frame);
                             av_frame_unref(resources.softwareFrame);
                             reportStatus(statusCallback, running, "Failed to allocate output video frame buffer");
@@ -403,9 +396,8 @@ namespace {
                         uint8_t* destData[4] = {outputData, nullptr, nullptr, nullptr};
                         int destLinesize[4] = {outputBytesPerLine, 0, 0, 0};
 
-                        const int scaledHeight =
-                            sws_scale(resources.swsContext, decodedFrame->data, decodedFrame->linesize, 0, height,
-                                      destData, destLinesize);
+                        const int scaledHeight = sws_scale(resources.swsContext, decodedFrame->data,
+                                                           decodedFrame->linesize, 0, height, destData, destLinesize);
                         if (scaledHeight <= 0) {
                             av_frame_unref(resources.frame);
                             av_frame_unref(resources.softwareFrame);
@@ -432,8 +424,10 @@ namespace {
 
 VideoDecoder::VideoDecoder(std::string url, FrameFactory frameFactory, FrameCallback callback,
                            StatusCallback statusCallback)
-    : streamUrl(std::move(url)), frameFactory(std::move(frameFactory)),
-      frameCallback(std::move(callback)), statusCallback(std::move(statusCallback)) {}
+    : streamUrl(std::move(url)),
+      frameFactory(std::move(frameFactory)),
+      frameCallback(std::move(callback)),
+      statusCallback(std::move(statusCallback)) {}
 
 VideoDecoder::~VideoDecoder() {
     shutdown();
